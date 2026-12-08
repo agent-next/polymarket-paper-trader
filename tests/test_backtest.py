@@ -44,6 +44,13 @@ class TestBuildSyntheticBook:
         book = _build_synthetic_book(0.02)
         assert all(b.price >= 0.01 for b in book.bids)
 
+    def test_extreme_boundary_midpoint_never_crosses_book(self):
+        high_book = _build_synthetic_book(0.998, spread=0.004)
+        assert max(b.price for b in high_book.bids) <= min(a.price for a in high_book.asks)
+
+        low_book = _build_synthetic_book(0.002, spread=0.004)
+        assert max(b.price for b in low_book.bids) <= min(a.price for a in low_book.asks)
+
     def test_custom_depth(self):
         book = _build_synthetic_book(0.50, depth=1000.0)
         assert book.asks[0].size == 1000.0

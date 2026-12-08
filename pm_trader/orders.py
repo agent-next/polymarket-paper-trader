@@ -188,6 +188,42 @@ def get_reserved_buy_notional(conn: sqlite3.Connection) -> float:
     return float(row["reserved"])
 
 
+def get_reserved_sell_shares(
+    conn: sqlite3.Connection,
+    market_condition_id: str,
+    outcome: str,
+    *,
+    exclude_order_id: int | None = None,
+) -> float:
+    """Return open sell orders' total remaining shares for one position."""
+    if exclude_order_id is not None:
+        row = conn.execute(
+            """\
+            SELECT COALESCE(SUM(remaining_amount), 0.0) AS reserved
+            FROM limit_orders
+            WHERE side = 'sell'
+              AND market_condition_id = ?
+              AND outcome = ?
+              AND id != ?
+              AND status IN ('pending', 'partially_filled')
+            """,
+            (market_condition_id, outcome, exclude_order_id),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """\
+            SELECT COALESCE(SUM(remaining_amount), 0.0) AS reserved
+            FROM limit_orders
+            WHERE side = 'sell'
+              AND market_condition_id = ?
+              AND outcome = ?
+              AND status IN ('pending', 'partially_filled')
+            """,
+            (market_condition_id, outcome),
+        ).fetchone()
+    return float(row["reserved"])
+
+
 def get_order(conn: sqlite3.Connection, order_id: int) -> LimitOrder | None:
     """Return a specific order, or None."""
     return _get_order(conn, order_id)

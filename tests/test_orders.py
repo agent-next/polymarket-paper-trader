@@ -441,3 +441,76 @@ class TestNormalizeTimestamp:
 
         with pytest.raises(ValueError):
             _normalize_timestamp("garbage")
+
+
+class TestReservedSellShares:
+    def test_reserves_open_sells_per_position_and_prevents_double_sell(self, tmp_path):
+        from unittest.mock import MagicMock
+
+        from pm_trader.engine import Engine
+        from pm_trader.models import Market, OrderBook, OrderBookLevel, OrderRejectedError
+        from pm_trader.orders import get_reserved_sell_shares
+
+        engine = Engine(tmp_path)
+        try:
+            engine.init_account(1_000.0)
+            market = Market(
+                condition_id="0xsellres",
+                slug="sell-res-mkt",
+                question="Will reservation hold?",
+                description="",
+                outcomes=["Yes", "No"],
+                outcome_prices=[0.50, 0.50],
+                tokens=[
+                    {"token_id": "tok_yes", "outcome": "Yes"},
+                    {"token_id": "tok_no", "outcome": "No"},
+                ],
+                active=True,
+                closed=False,
+                tick_size=0.01,
+            )
+            book = OrderBook(
+                bids=[OrderBookLevel(price=0.49, size=500.0)],
+                asks=[OrderBookLevel(price=0.50, size=500.0)],
+            )
+            engine.api.get_market = MagicMock(return_value=market)
+            engine.api.get_order_book = MagicMock(return_value=book)
+            engine.api.get_fee_rate = MagicMock(return_value=0)
+            engine.api.get_midpoint = MagicMock(return_value=0.495)
+
+            # Buy $50 at $0.50 ask -> 100.0 shares
+            engine.buy("sell-res-mkt", "yes", 50.0)
+
+            # Place resting GTC sell for 60 shares at $0.70 (above $0.49 best bid)
+            o1 = engine.place_limit_order(
+                "sell-res-mkt", "yes", "sell", 60.0, 0.70, "gtc"
+            )
+            assert o1["status"] == "pending"
+            assert get_reserved_sell_shares(
+                engine.db.conn, "0xsellres", "yes"
+            ) == pytest.approx(60.0)
+
+            # Second resting sell for 50 shares exceeds 40 available shares -> rejected
+            with pytest.raises(OrderRejectedError, match="reserved by open sell orders"):
+                engine.place_limit_order(
+                    "sell-res-mkt", "yes", "sell", 50.0, 0.75, "gtc"
+                )
+
+            # Market sell for 50 shares also exceeds 40 available shares -> rejected
+            with pytest.raises(OrderRejectedError, match="reserved by open sell orders"):
+                engine.sell("sell-res-mkt", "yes", 50.0)
+
+            # When bid rises to $0.70, order #1 can still consume its own 60 reserved shares
+            engine.api.get_order_book = MagicMock(
+                return_value=OrderBook(
+                    bids=[OrderBookLevel(price=0.70, size=500.0)],
+                    asks=[OrderBookLevel(price=0.72, size=500.0)],
+                )
+            )
+            checked = engine.check_orders()
+            assert len(checked) == 1
+            assert checked[0]["action"] == "filled"
+            pos = engine.db.get_position("0xsellres", "yes")
+            assert pos.shares == pytest.approx(40.0)
+        finally:
+            engine.close()

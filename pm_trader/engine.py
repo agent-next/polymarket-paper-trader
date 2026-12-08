@@ -43,6 +43,7 @@ from pm_trader.orders import (
     get_order,
     get_pending_orders,
     get_reserved_buy_notional,
+    get_reserved_sell_shares,
     init_orders_schema,
     mark_filled,
     mark_partially_filled,
@@ -432,7 +433,16 @@ class Engine:
         if position is None or position.shares <= 0:
             raise NoPositionError(market.slug, outcome)
 
-        if shares > position.shares:
+        reserved_shares = get_reserved_sell_shares(
+            self.db.conn, market.condition_id, outcome
+        )
+        available_shares = max(0.0, position.shares - reserved_shares)
+        if shares > available_shares + FILL_EPSILON:
+            if reserved_shares > FILL_EPSILON:
+                raise OrderRejectedError(
+                    f"Cannot sell {shares:.4f} shares, only {available_shares:.4f} "
+                    f"available ({reserved_shares:.4f} reserved by open sell orders)"
+                )
             raise OrderRejectedError(
                 f"Cannot sell {shares:.4f} shares, only hold {position.shares:.4f}"
             )
@@ -501,16 +511,35 @@ class Engine:
         updated_account = self.get_account()
         return TradeResult(trade=trade, account=updated_account)
 
-    def _require_shares_locked(self, market: Market, outcome: str, shares: float) -> None:
-        """Re-check the held shares under the write lock.
+    def _require_shares_locked(
+        self,
+        market: Market,
+        outcome: str,
+        shares: float,
+        *,
+        exclude_order_id: int | None = None,
+    ) -> None:
+        """Re-check the held and unreserved shares under the write lock.
 
         The pre-fill check runs before the order-book fetch; another writer on
-        the same database may have sold those shares in between.
+        the same database may have sold or reserved those shares in between.
         """
         position = self.db.get_position(market.condition_id, outcome)
         if position is None or position.shares <= 0:
             raise NoPositionError(market.slug, outcome)
-        if shares > position.shares + FILL_EPSILON:
+        reserved_shares = get_reserved_sell_shares(
+            self.db.conn,
+            market.condition_id,
+            outcome,
+            exclude_order_id=exclude_order_id,
+        )
+        available_shares = max(0.0, position.shares - reserved_shares)
+        if shares > available_shares + FILL_EPSILON:
+            if reserved_shares > FILL_EPSILON:
+                raise OrderRejectedError(
+                    f"Cannot sell {shares:.4f} shares, only {available_shares:.4f} "
+                    f"available ({reserved_shares:.4f} reserved by open sell orders)"
+                )
             raise OrderRejectedError(
                 f"Cannot sell {shares:.4f} shares, only hold {position.shares:.4f}"
             )
@@ -683,7 +712,16 @@ class Engine:
             position = self.db.get_position(market.condition_id, outcome)
             if position is None or position.shares <= 0:
                 raise NoPositionError(market.slug, outcome)
-            if amount > position.shares + FILL_EPSILON:
+            reserved_shares = get_reserved_sell_shares(
+                self.db.conn, market.condition_id, outcome
+            )
+            available_shares = max(0.0, position.shares - reserved_shares)
+            if amount > available_shares + FILL_EPSILON:
+                if reserved_shares > FILL_EPSILON:
+                    raise OrderRejectedError(
+                        f"Cannot sell {amount:.4f} shares, only {available_shares:.4f} "
+                        f"available ({reserved_shares:.4f} reserved by open sell orders)"
+                    )
                 raise OrderRejectedError(
                     f"Cannot sell {amount:.4f} shares, only hold {position.shares:.4f}"
                 )
@@ -983,7 +1021,12 @@ class Engine:
         net_proceeds = fill.total_cost - fee
         # One transaction for all writes (issue #69).
         with self.db.atomic():
-            self._require_shares_locked(market, order.outcome, fill.total_shares)
+            self._require_shares_locked(
+                market,
+                order.outcome,
+                fill.total_shares,
+                exclude_order_id=getattr(order, "id", None),
+            )
             self.db.add_cash(net_proceeds)
             self.db.insert_trade(
                 market_condition_id=market.condition_id,

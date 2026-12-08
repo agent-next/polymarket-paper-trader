@@ -95,8 +95,8 @@ def _build_synthetic_book(midpoint: float, spread: float = 0.02, depth: float = 
     """
     half_spread = spread / 2
 
-    ask_base = min(midpoint + half_spread, 0.99)
-    bid_base = max(midpoint - half_spread, 0.01)
+    ask_base = max(min(midpoint + half_spread, 0.99), 0.01)
+    bid_base = min(max(midpoint - half_spread, 0.01), ask_base)
 
     asks = [
         OrderBookLevel(price=round(ask_base, 4), size=depth),
